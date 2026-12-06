@@ -410,8 +410,6 @@ rownames(prior_samples) <- zikv_prior$parameters
 plot_prior_posterior(prior_samples, pars_mat[rownames(prior_samples), ])
 ```
 
-The marginal posteriors of $\beta$ and $p$ are each much narrower than their priors. For $\delta$ and $\kappa$, the data mainly rule out the low end: slow death of infected cells and long eclipse phases cannot produce the fast decline after the peak. The upper ends are less well constrained. The posterior of $\sigma$ is almost the same as its prior. With only three quantified measurements, the measurement error is determined mostly by the prior.
-
 The marginal posteriors of $\beta$ and $p$ are wide, but they are strongly negatively correlated: the data mainly constrain their product, and hence $R_0$.
 
 ```{r}
@@ -636,7 +634,7 @@ likelihood_cohort <- cohort_likelihood(filter_cohort, packer_grouped,
                                        c(shared_pars, local_pars))
 ```
 
-As in the multi-region approach, the prior has two parts. A global regularisation density sets the hyperpriors:
+The prior has two parts. A global regularisation density sets the hyperpriors:
 
 ```{r}
 global_reg <- monty::monty_dsl({
