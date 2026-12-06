@@ -1,6 +1,6 @@
 # Inferring within-host dynamics
 
-In this book we have on the spread of infections between individuals, but we can use similar inferential methods for examining the within-host dynamics of disease. Here we demonstrate using a simple example (Zika virus dynamics) how this can be done. 
+Until now,  we have focused on the spread of infections between individuals in this book, but we can use similar inferential methods for examining the within-host dynamics of disease. Here we demonstrate using a simple example (Zika virus dynamics of macacques) how this can be done. 
 
 
 ```{r, echo=FALSE}
@@ -38,8 +38,8 @@ p
 
 ## Structure
 
-We will begin with the simple case of a single individual infected. Subsequently, we will progress to modelling 
-the dynamics of an entire cohort. 
+We will begin with the simple case of a single infected individual. Subsequently, we will progress to modelling 
+the dynamics of an entire cohort, while taking advantage of automatic differentiation provided by odin2.
 
 
 ### Data
@@ -74,7 +74,7 @@ single_traj <- zikv_long |>
 
 ```
 
-### Kinetics of an individual's infection
+## Kinetics of an individual's infection
 
 First, let's take a look at the data, which are viral load measurements from macacques following Zika virus challenge
 [@Best2017]. For a single macaque:
@@ -461,9 +461,9 @@ $$
 
 and all individuals share the measurement error $\sigma$. With nine macaques and four rates per macaque, there are 45 parameters. Random-walk Metropolis struggles in this many dimensions, so we use Hamiltonian Monte Carlo (HMC), which needs the gradient of the log posterior.
 
-#### A differentiable, discrete-time version of the model
+### Making the model differentiable
 
-odin2 can compute exact gradients of the likelihood by automatic differentiation (the adjoint method) for **discrete-time** models run in **deterministic** mode. We therefore rewrite the model in discrete time, with a time step `dt`. Each transition is a draw: a binomial number of the cells or virions present, or a Poisson number of new virions. When the model is run deterministically (with `dust_unfilter_create()`), each draw is replaced by its expected value.
+`odin2` can compute exact gradients of the likelihood by automatic differentiation (the adjoint method) for **discrete-time** models run in **deterministic** mode. We therefore rewrite the model in discrete time, with a time step `dt`. Each transition is a draw: a binomial number of the cells or virions present, or a Poisson number of new virions. When the model is run deterministically (with `dust_unfilter_create()`), each draw is replaced by its expected value.
 
 Writing the model for automatic differentiation needs a few adjustments:
 
@@ -556,7 +556,7 @@ data.frame(
   round(2)
 ```
 
-#### Cohort data
+## Dynamics across a cohort of individuals
 
 The data for all individuals go into one data frame, with a `group` column identifying the individual. ID_10 was dropped earlier because it has too few quantified measurements.
 
@@ -686,23 +686,7 @@ posterior_cohort <- monty::monty_model_combine(likelihood_cohort, prior_cohort,
 posterior_cohort
 ```
 
-Before sampling, it is worth checking the automatic gradient against finite differences at an arbitrary point:
-
-```{r}
-n_par <- length(packer_grouped$names())
-x_check <- c(-16, 7, 1.5, 2.3, rep(-1, 4), -1, rnorm(n_par - 9))
-g_auto <- monty::monty_model_gradient(posterior_cohort, x_check)
-g_fd <- vapply(seq_len(n_par), function(k) {
-  h <- 1e-5
-  up <- x_check; up[k] <- up[k] + h
-  down <- x_check; down[k] <- down[k] - h
-  (monty::monty_model_density(posterior_cohort, up) -
-     monty::monty_model_density(posterior_cohort, down)) / (2 * h)
-}, numeric(1))
-max(abs(g_auto - g_fd) / pmax(1, abs(g_fd)))
-```
-
-#### Sampling with HMC
+### Sampling with Hamiltonian Monte Carlo (HMC)
 
 HMC works best when the posterior has roughly the same scale in every direction. We find the posterior mode (BFGS, using the gradient), take the Hessian there, and whiten the parameters: $x = \hat{x} + L u$, where $L L^\top$ is the inverse Hessian. We then run HMC on $u$.
 
