@@ -584,6 +584,7 @@ packer_grouped <- monty::monty_packer_grouped(
   groups = group_names,
   scalar = c(shared_pars, local_pars),
   shared = shared_pars)
+n_par <- length(packer_grouped$names())
 packer_grouped
 ```
 
@@ -720,20 +721,24 @@ whiten_model <- function(model, centre, vcv) {
 whitened <- whiten_model(posterior_cohort, fit_cohort_mode$par, vcv_cohort)
 ```
 
-The mode is not a good summary of a hierarchical posterior: most of the posterior mass lies where the between-individual SDs are smaller than at the mode. A chain started in a poorly scaled region can also reject every proposal and never move. So we sample in two stages. First, a short pilot chain from the mode finds the bulk of the posterior. Then we re-whiten using the pilot's mean and covariance, and start four chains from pilot draws. With this preconditioning, a step size of 0.25 with 12 leapfrog steps gives an acceptance rate of around 80%.
+The mode is not a good summary of a hierarchical posterior: most of the posterior mass lies where the between-individual SDs are smaller than at the mode. A chain started in a poorly scaled region can also reject every proposal and never move. So we sample in two stages. First, a short pilot chain from the mode finds the bulk of the posterior. Then we re-whiten using the pilot's mean and covariance, and start four chains from pilot draws. With this preconditioning, we use a step size of 0.25 with 12 leapfrog steps; the acceptance rate is typically 30–50%. The pilot needs enough draws to estimate a 45 × 45 covariance matrix, so we keep its last 400.
+
+This is the slowest step, so the chunk is cached. knitr only re-runs a cached chunk when its own code changes, so we also key the cache on the posterior mode, the data and the whitening function (`cache.extra`). The mode changes whenever the model, priors or data change, which forces a fresh run.
 
 ```{r}
 #| cache: true
+#| cache.extra: !expr list(round(fit_cohort_mode$par, 6), cohort_data, deparse(whiten_model))
+set.seed(42)
 sampler_pilot <- monty::monty_sampler_hmc(epsilon = 0.1, n_integration_steps = 15)
-pilot <- monty::monty_sample(whitened$model, sampler_pilot, 400,
+pilot <- monty::monty_sample(whitened$model, sampler_pilot, 800,
                              initial = rep(0, n_par))
-x_pilot <- whitened$centre + whitened$L %*% pilot$pars[, 201:400, 1]
+x_pilot <- whitened$centre + whitened$L %*% pilot$pars[, 401:800, 1]
 
 whitened <- whiten_model(posterior_cohort, rowMeans(x_pilot), cov(t(x_pilot)))
 u_init <- solve(whitened$L, x_pilot[, sample(ncol(x_pilot), 4)] - whitened$centre)
 
 sampler_hmc <- monty::monty_sampler_hmc(epsilon = 0.25, n_integration_steps = 12)
-samples_cohort <- monty::monty_sample(whitened$model, sampler_hmc, 1500,
+samples_cohort <- monty::monty_sample(whitened$model, sampler_hmc, 2500,
                                       initial = u_init, n_chains = 4,
                                       burnin = 500)
 ```
