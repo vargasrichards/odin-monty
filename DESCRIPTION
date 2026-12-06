@@ -12,10 +12,13 @@ Imports:
     cpp11,
     decor,
     devtools,
+    dplyr,
     dust2,
     fs,
+    ggplot2,
     gridExtra,
     knitr,
+    MetBrewer,
     monty,
     odin2,
     pkgbuild,
@@ -25,10 +28,13 @@ Imports:
     rmarkdown,
     roxygen2,
     sessioninfo,
+    tidyodin,
+    tidyr,
     usethis
 Remotes:
     mrc-ide/dust2,
     mrc-ide/monty,
-    mrc-ide/odin2
+    mrc-ide/odin2,
+    mrc-ide/tidyodin
 Encoding: UTF-8
 Language: en-GB

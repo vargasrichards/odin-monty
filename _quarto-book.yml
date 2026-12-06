@@ -33,6 +33,7 @@ book:
       - inference.qmd
       - counterfactuals.qmd
       - 2009-flu-uk.qmd
+      - within-host-inference.qmd
       - parallel.qmd
     - references.qmd
   appendices:
