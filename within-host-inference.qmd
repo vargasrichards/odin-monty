@@ -1,11 +1,14 @@
+------------------------------------------------------------------------
+
+editor: markdown: wrap: 72 ---
+
 # Within-host dynamics of Zika virus
 
-Until now,  we have focused on the spread of infections between individuals in this book, but we can use similar inferential methods for examining the within-host dynamics of disease. Here we demonstrate using a simple example (Zika virus dynamics of macaques) how this can be done mechanistically. 
+Until now, we have focused on the spread of infections between individuals in this book, but we can use similar inferential methods for examining the within-host dynamics of disease. Here we demonstrate using a simple example (Zika virus dynamics of macaques) how this can be done mechanistically.
 
 Zika virus infection can have severe outcomes. To understand the rates of processes which generate the observed viral load trajectory within a host, we can fit mathematical models using `odin` and `monty`. This can be extended to groups of individuals, where everyone is different but nonetheless have some similarity.
 
-A more frequent way to fit models of viral dynamics is to use non-linear mixed-effects software such as Monolix, but the Bayesian approach in `odin2`/ `monty` allows us to quantify the uncertainty in our fitted parameters more rigorously, without relying on approximate results such as linearisation. Additionally, there may be cases where we have a strong prior belief about the rates of particular processes, which can be incorporated into inference as an informative prior.  
-
+A frequent way to fit models of viral dynamics is to use non-linear mixed-effects software such as Monolix, but the Bayesian inference approach in `odin`/ `monty` allows us to quantify the uncertainty in our fitted parameters more rigorously, without relying on approximate techniques such as linearisation. Additionally, there may be cases where we have a strong prior belief about the rates of particular processes, which can be incorporated into inference as an informative prior. Below, we demonstrate a typical workflow which can be used with `odin` and `monty` to perform within-host inference on cohort data (multiple individuals).
 
 ```{r, echo=FALSE}
 suppressPackageStartupMessages(library(odin2))
@@ -17,7 +20,6 @@ suppressPackageStartupMessages(library(dplyr))
 suppressPackageStartupMessages(library(MetBrewer))
 suppressPackageStartupMessages(library(bayesplot))
 ```
-
 
 ```{r}
 #| include: false
@@ -45,18 +47,17 @@ p
 
 ## Aims
 
-We will begin with the simple case of a single infected individual. Subsequently, we will progress to modelling 
-the dynamics of an entire cohort, while taking advantage of automatic differentiation provided by `odin2`. This chapter aims to show how censored data, between-individual variability and gradient-aware samplers can be combined to characterise a cohort of Zika virus-infected macaques. 
+We will begin with the simple case of a single infected individual. Subsequently, we will progress to modelling the dynamics of an entire cohort, while taking advantage of automatic differentiation provided by `odin2`. This chapter aims to show how censored data, between-individual variability and gradient-aware samplers can be combined to quantitatively characterise a cohort of Zika virus-infected macaques.
 
-We also show how the `tidyodin` package can be easily used to examine the sensitivity of `odin2` models, and we employ a Bayesian workflow demonstrating the use of prior and posterior checks. 
+We also show how the `tidyodin` package can be easily used to examine the sensitivity of `odin2` models, and we employ a Bayesian workflow demonstrating the use of prior and posterior checks.
 
+Before starting this chapter, we recommend you are familiar with the material in Chapter 14 [Samplers and inference](samplers.qmd) which introduces Hamiltonian Monte Carlo (HMC) sampling.
 
 ### Data
 
-First we read in the data (from [@Best2017])
+First we read in the data (available from [@Best2017] Supplementary Information)
 
-
-```{r, echo=FALSE}
+```{r, echo=TRUE}
 llod <- 2.301 #for plotting
 zikv_data <- t(read.csv("data/within-host.csv", sep = " "))
 ## Add vector of time (days) at which viral load measured
@@ -79,55 +80,56 @@ zikv_long <- zikv_data |>
 
 single_traj <- zikv_long |> 
   dplyr::filter(ID == "ID_1")
+
+plot_zikv(zikv_long)
 ```
+
+It is worth noting several features of this data:
+
+- Inter-individual variability.
+
+- Censoring below a certain value.
+
+- Sparse information. There are not many data points (measurements) per individual. This means that
 
 ## Kinetics of an individual's infection
 
-First, let's take a look at the data, which are viral load measurements from macacques following Zika virus challenge
-[@Best2017]. For a single macaque:
+First, let's take a look at the data, which are viral load measurements from macaques following Zika virus challenge [@Best2017]. For a single macaque:
 
 ```{r, echo=FALSE}
 plot_zikv(single_traj)
 ```
 
-The censoring of the data below a lower limit of detection (LLOD) is frequent in viral measurements within the host.
-To address this properly, we must account for this in the likelihood function. Additionally, we have the measurement error to account for. We assume that the measured viral load is normally distributed about the mean true viral load
+The censoring of the data below a lower limit of detection (LLOD) is frequent in viral measurements within the host. To address this properly, we must account for this in the likelihood function. Additionally, we have the measurement error to account for. We assume that the measured viral load is normally distributed about the mean true viral load
 
-$$
-y_i \sim N\left(\log_{10} V(t_i),\ \sigma^2\right)
-$$
+$$y_i \sim N\left(\log_{10} V(t_i),\ \sigma^2\right)$$
 
 where $y_i$ is the measured log10 viral load at time $t_i$. When a measurement falls below the LLOD we do not observe $y_i$ itself, only that $y_i < \text{LLOD}$, which has probability
 
-$$
-P(y_i < \text{LLOD}) = \Phi\left(\frac{\text{LLOD} - \log_{10} V(t_i)}{\sigma}\right)
-$$
+$$P(y_i < \text{LLOD}) = \Phi\left(\frac{\text{LLOD} - \log_{10} V(t_i)}{\sigma}\right)$$
 
 where $\Phi$ is the standard normal cumulative distribution function. Both kinds of observation share the same measurement error $\sigma$.
 
 Write $m_i(\theta) = \log_{10}\left(V(t_i; \theta) + 1\right)$ for the model's log viral load at time $t_i$, given parameters $\theta$ (the $+1$ avoids $\log 0$ before infection takes off and after clearance). Let $\mathcal{Q}$ be the set of quantified measurements and $\mathcal{C}$ the set of censored ones. The log-likelihood of one individual's data is then
 
-$$
-\ell(\theta, \sigma) =
+$$\ell(\theta, \sigma) =
 \sum_{i \in \mathcal{Q}} \left[ -\log \sigma - \tfrac{1}{2}\log(2\pi) - \frac{\left(y_i - m_i(\theta)\right)^2}{2\sigma^2} \right]
-+ \sum_{i \in \mathcal{C}} \log \Phi\left(\frac{\text{LLOD} - m_i(\theta)}{\sigma}\right).
-$$
++ \sum_{i \in \mathcal{C}} \log \Phi\left(\frac{\text{LLOD} - m_i(\theta)}{\sigma}\right).$$
 
 In odin, the first sum is `copy_data ~ Normal(log_V, sigma)`. The second is written as a Bernoulli trial: `copy_lod ~ Binomial(1, p_neg)`, with `p_neg` $= \Phi\left((\text{LLOD} - m_i)/\sigma\right)$ and `copy_lod = 1` for every censored result. Its log-density is $\log$ `p_neg`.
 
 We will use a simple model of viral dynamics as presented in [@Best2017]. Specifically, we have compartments $T$ (target cells), $E$ (eclipse-phase cells), $I$ (productively infected cells) and $V$ (viral particles). Somewhat unusually, we will explicitly represent dead infected cells as $D$.
 
-
-$$
-\begin{aligned}
+$$\begin{aligned}
     \frac{dT}{dt} &= -\beta T V \\
     \frac{dE}{dt} &= \beta TV  - k E \\
     \frac{dI}{dt} &= k E - \delta I  \\ 
     \frac{dD}{dt} &= \delta I \\
      \frac{dV}{dt} &= p I - c V
-\end{aligned}
-$$
-We can visualise the model to aid our thinking using  the `flodia` package 
+\end{aligned}$$
+
+We can visualise the model to aid our thinking using the [`flodia`](https://github.com/mrc-ide/flodia/) package ::: {.callout-note collapse="true"}
+
 ```{r}
 library(flodia)
 
@@ -196,23 +198,21 @@ p <- flodia::flodia(teirvd)
 flodia::flodia_png(f = teirvd,filepath= "images/zikv_flodia.png")
 
 ```
+:::
 
 
-It is worthwhile calculating the $R_0$ from this model. If a cell is infected, it will produce viral particles at rate $p$ per unit time until cell death on average $\frac{1}{\delta}$ time later. Each viral particle will have exponentially distributed survival time, with expected value $\frac{1}{c}$, since $c$ is the virus' constant hazard of clearance. Each viral particle infects target cells at rate $\beta T$. 
 
-So, 
-$$
-R_0 = \frac{\beta\ p\ T_0}{c\ \delta}
-$$
 
-As target cells become infected, we see an effect similar to susceptible depletion in between-host models. Therefore, we can construct 
+It is worthwhile calculating the $R_0$ from this model. If a cell is infected, it will produce viral particles at rate $p$ per unit time until cell death on average $\frac{1}{\delta}$ time later. Each viral particle will have exponentially distributed survival time, with expected value $\frac{1}{c}$, since $c$ is the virus' constant hazard of clearance. Each viral particle infects target cells at rate $\beta T$.
 
-$$
-R_t = R_0 \frac{T(t)}{T_0}
-$$
-which gives a quantity similar to $R_t$ in between-host models. It is important to note that the eclipse-phase of cell infection introduces a delay distribution, so the peak viral load occurs later than $R_t = 1$. 
+So, $$R_0 = \frac{\beta\ p\ T_0}{c\ \delta}$$
 
-In `odin2`  the viral dynamics equations are
+As target cells become infected, we see an effect similar to susceptible depletion in between-host models. Therefore, we can construct
+
+$$R_t = R_0 \frac{T(t)}{T_0}$$ which gives a quantity similar to $R_t$ in between-host models. It is important to note that the eclipse-phase of cell infection introduces a delay distribution, so the peak viral load occurs later than $R_t = 1$.
+
+In `odin2` the viral dynamics equations are
+
 ```{r}
 tcl <- odin2::odin({
   deriv(T) <- -(beta * T * V) * td #target (susceptible) cells
@@ -262,7 +262,6 @@ tcl <- odin2::odin({
 
 Now we simulate this system.
 
-
 ```{r}
 sim_times <- seq(20)
 tcl_sys <-  dust2::dust_system_create(tcl)
@@ -293,14 +292,12 @@ traj <- dplyr::left_join(tidy_trajectories(res, vars = c("logVl", "R0", "Rt")),
 
 ```
 
-
 ```{r}
 ggplot(traj, aes(time, value, colour = log10(beta), group = beta)) +
   geom_line() +
   facet_wrap(vars(variable), scales = "free") + 
   scale_colour_met_c("Hokusai1") + theme_bw(base_size=14) + theme(legend.position = "bottom")
 ```
-
 
 ## Fitting to a single individual
 
@@ -320,7 +317,7 @@ The eclipse rate needs to be estimated. Cells that are still in the eclipse phas
 
 Because $\beta$, $p$ and $\kappa$ can plausibly span orders of magnitude, we sample them on the log10 scale, and the packer's `process` function converts them back before they reach the model.
 
-As before, we use the `monty_packer` function to 
+As before, we use the `monty_packer` function to
 
 ```{r}
 packer <- monty::monty_packer(
@@ -331,7 +328,7 @@ packer <- monty::monty_packer(
                              kappa = 10^x$log10_kappa))
 ```
 
-The model is deterministic, so we compute the likelihood with an "unfilter". Some parameter combinations make the equations very stiff (essentially meaning that the solver has to take many tiny steps). We therefore give the ODE solver more steps, and set `failure_is_impossible = TRUE` so that a solve that still fails counts as zero posterior density instead of stopping the sampler. Implicitly, we are assuming that stiff solutions 
+The model is deterministic, so we compute the likelihood with an "unfilter". Some parameter combinations make the equations very stiff (essentially meaning that the solver has to take many tiny steps). We therefore give the ODE solver more steps, and set `failure_is_impossible = TRUE` so that a solve that still fails counts as zero posterior density instead of stopping the sampler. Implicitly, we are assuming that stiff solutions
 
 ```{r}
 filter <- dust2::dust_unfilter_create(
@@ -437,7 +434,7 @@ bayesplot_theme_set(theme_bw(base_size = 14, base_family = "sans"))
 bayesplot::mcmc_trace(draws) + theme(legend.position = "bottom")
 ```
 
-Then posterior medians and 95% credible intervals, with the convergence diagnostics: $\hat{R}$, which should be close to 1 (ideally < 1.01), and the bulk and tail effective sample sizes (ESS). We add two derived quantities, $R_0 = \beta p T_0 / (c \delta)$ (on the log10 scale) and the mean duration of the eclipse phase in hours:
+Then posterior medians and 95% credible intervals, with the convergence diagnostics: $\hat{R}$, which should be close to 1 (ideally \< 1.01), and the bulk and tail effective sample sizes (ESS). We add two derived quantities, $R_0 = \beta p T_0 / (c \delta)$ (on the log10 scale) and the mean duration of the eclipse phase in hours:
 
 ```{r}
 draws <- posterior::mutate_variables(
@@ -464,7 +461,7 @@ pars_mat <- matrix(samples$pars, nrow = nrow(samples$pars),
                    dimnames = list(packer$names(), NULL))
 ```
 
-Comparing each marginal posterior with its prior shows how informative the data are for the posterior. 
+Comparing each marginal posterior with its prior shows how informative the data are for the posterior.
 
 ```{r}
 #| fig-height: 5
@@ -527,21 +524,15 @@ plot(zikv_plot_single)
 
 ```
 
-We can see that the peak viral load (peak VL) is attained at variable times between individuals. We will need to account for this when fitting the model to the cohort. 
+We can see that the peak viral load (peak VL) is attained at variable times between individuals. We will need to account for this when fitting the model to the cohort.
 
-Furthermore, the peak VL and time to undetectability (log10 plasma VL/mL < 2.301) is variable between individual macaques. 
+Furthermore, the peak VL and time to undetectability (log10 plasma VL/mL \< 2.301) is variable between individual macaques.
 
-We can now consider the more complex and common situation where we observe data from several individuals in a cohort.
-We follow a hierarchical formalism: we suppose that each individual's parameters are drawn from a population distribution $p(\theta \mid \phi)$.
-In turn, the population distribution is parameterised by hyperparameters $\phi$ with their own hyperprior $p(\phi)$.
-This reflects our prior belief that individuals share similar biological processes, while allowing for the
-known inter-individual differences in process rates.
+We can now consider the more complex and common situation where we observe data from several individuals in a cohort. We follow a hierarchical formalism: we suppose that each individual's parameters are drawn from a population distribution $p(\theta \mid \phi)$. In turn, the population distribution is parameterised by hyperparameters $\phi$ with their own hyperprior $p(\phi)$. This reflects our prior belief that individuals share similar biological processes, while allowing for the known inter-individual differences in process rates.
 
 Concretely, for each individual $i$ and each rate $\theta \in \{\beta, p, \delta, \kappa\}$:
 
-$$
-\log \theta_i \sim N\left(\mu_\theta,\ s_\theta^2\right), \qquad \mu_\theta,\ \log s_\theta \sim \text{hyperprior},
-$$
+$$\log \theta_i \sim N\left(\mu_\theta,\ s_\theta^2\right), \qquad \mu_\theta,\ \log s_\theta \sim \text{hyperprior},$$
 
 and all individuals share the measurement error $\sigma$. With nine macaques and four rates per macaque, there are 45 parameters. Random-walk Metropolis struggles in this many dimensions, so we use Hamiltonian Monte Carlo (HMC), which needs the gradient of the log posterior.
 
@@ -552,10 +543,9 @@ and all individuals share the measurement error $\sigma$. With nine macaques and
 Writing the model for automatic differentiation needs a few adjustments:
 
 - **Non-centred parameterisation.** If we sample each individual's $\log\theta_i$ directly, the posterior has a "funnel": when $s_\theta$ is small, the $\log\theta_i$ are squeezed together. Gradient-based samplers handle this badly, especially in hierarchical models (see [@Betancourt2013] for more details). Instead we sample a standard-normal deviation $z_{\theta,i} \sim N(0, 1)$ for each individual and compute $\log\theta_i = \mu_\theta + s_\theta z_{\theta,i}$ inside the model. The hyperparameters are therefore model parameters too, shared between all individuals.
-- **Write the transformations inline.** odin2 evaluates a variable that depends only on parameters once, as a constant, and does not differentiate through it. So we write `exp(log_beta0 + exp(log_beta_sd) * z_beta)` directly in the transition instead of defining `beta` as a separate variable.
+- **Inline transformations.** \`odin\` evaluates a variable that depends only on parameters once, as a constant, and does not differentiate through it. So we write `exp(log_beta0 + exp(log_beta_sd) * z_beta)` directly in the transition instead of defining `beta` as a separate variable.
 - **No missing data.** The likelihood skips `NA` data, but the gradient calculation does not, and an `NA` makes the gradient `NA`. Instead, each row carries 0/1 indicators `quantified` and `censored`, which switch the two likelihood terms on and off. For a censored row, the normal term becomes the density of 0 under $N(0, 1)$, a constant that does not affect the fit. For a quantified row, the binomial term becomes `Binomial(0, p)` evaluated at 0, which is exactly zero.
-- **No `erfc`.** The normal CDF for censored results uses a  polynomial approximation with `odin2`-differentiable functions. The resulting probability is kept slightly away from exactly 0 and 1, so that its logarithm stays finite. In future, `odin2` will ideally support the 
-complementary error function `erfc`, which would simplify the code.
+- **No `erfc`.** The normal CDF for censored results uses a polynomial approximation with `odin2`-differentiable functions. The resulting probability is kept slightly away from exactly 0 and 1, so that its logarithm stays finite. In future, `odin2` will ideally support the complementary error function `erfc`, which would simplify the code.
 
 ```{r}
 tcl_hier <- odin2::odin({
@@ -755,12 +745,10 @@ local_reg <- monty::monty_model(
 
 Putting the pieces together, write $\phi$ for the hyperparameters ($\mu_\theta$ and $\log s_\theta$ for each rate) and $z_j$ for individual $j$'s deviations. Individual $j$'s rates are $\log\theta_j = \mu_\theta + s_\theta z_{\theta,j}$, and $\ell_j$ is the single-individual log-likelihood above, applied to individual $j$'s data. The log posterior, up to a constant, is
 
-$$
-\log \pi(\phi, \sigma, z \mid y) =
+$$\log \pi(\phi, \sigma, z \mid y) =
 \underbrace{\sum_{j=1}^{J} \ell_j\left(\theta_j(\phi, z_j), \sigma\right)}_{\text{likelihood}}
 + \underbrace{\sum_{j=1}^{J} \sum_{\theta} \log N\left(z_{\theta,j};\ 0, 1\right)}_{\text{local regularisation}}
-+ \underbrace{\log p(\phi, \sigma)}_{\text{global regularisation}},
-$$
++ \underbrace{\log p(\phi, \sigma)}_{\text{global regularisation}}$$
 
 where $J = 9$ is the number of individuals. (In the discrete-time code, each censored row also adds the constant $\log N(0; 0, 1)$ from the masked normal term, which does not affect sampling.)
 
@@ -963,5 +951,3 @@ ggplot() +
 The fitted trajectories capture each animal's rise and clearance, including the slower decline in ID_6. Most of the between-individual variation is in $\delta$, the death rate of infected cells. Its between-individual SD is clearly away from zero, and ID_6 has the slowest death rate, which is why its viral load remains detectable until day 7. The SDs of $\log\beta$, $\log p$ and $\log\kappa$ are small, so these rates are strongly pooled, and each animal's estimate stays close to the population value. With three or four quantified measurements per animal, the data cannot resolve individual differences in these rates; it is pooling across the cohort that allows them to be estimated at all. As in the single-animal fit, the population eclipse rate corresponds to an eclipse phase shorter than the 6 hours often assumed.
 
 ID_10, whose viral load is first detected on day 3, could be added by also estimating a delay before infection starts. In a differentiable model, the switch `td` would need to be smooth, for example a logistic function of `time - tbegin`, instead of the step function used in the ODE version.
-
-
