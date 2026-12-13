@@ -11,6 +11,8 @@ name: Render and deploy Book to GitHub
 jobs:
   build-deploy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -24,6 +26,14 @@ jobs:
           use-public-rspm: true
 
       - uses: r-lib/actions/setup-r-dependencies@v2
+
+      - name: Restore knitr chunk cache
+        uses: actions/cache@v4
+        with:
+          path: "*_cache"
+          key: knitr-${{ runner.os }}-${{ hashFiles('**/*.qmd', 'DESCRIPTION') }}
+          restore-keys: |
+            knitr-${{ runner.os }}-
 
       - name: Render book to all format
         # Add any command line argument needed

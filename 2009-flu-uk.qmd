@@ -307,7 +307,7 @@ We now have a dataset and a working model, all loaded in our R environment. We n
 
 ### Setting up the likelihood
 
-The likelihood is a function that takes a parameter as argument and return the probability density that our model (transmission model + observation) generates exactly the observed data. This number is usually very small as it is the product of each individual observation density given the model. Remember that functionns log-densities (rather than densities) and that products then become sums and divisions become differences. So for example if we need to compute a ratio a densities, we would substract the relevant log-densities and then exponentiate the result.
+The likelihood is a function that takes a parameter as argument and return the probability density that our model (transmission model + observation) generates exactly the observed data. This number is usually very small as it is the product of each individual observation density given the model. Remember that functionns log-densities (rather than densities) and that products then become sums and divisions become differences. So for example if we need to compute a ratio a densities, we would subtract the relevant log-densities and then exponentiate the result. 
 
 ```{r}
 filter <- dust_unfilter_create(seir, data = data, time_start = 0)
