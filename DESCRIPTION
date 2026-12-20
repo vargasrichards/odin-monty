@@ -21,6 +21,7 @@ Imports:
     MetBrewer,
     monty,
     odin2,
+    patchwork,
     pkgbuild,
     pkgload,
     posterior,
