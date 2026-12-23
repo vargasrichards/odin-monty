@@ -1,16 +1,12 @@
-------------------------------------------------------------------------
-
-editor: markdown: wrap: 72 ---
-
-# Within-host dynamics of Zika virus
+# Within-host dynamics of Zika virus {#sec-within-host-dynamics}
 
 Until now, we have focused on the spread of infections between individuals in this book, but we can use similar inferential methods for examining the within-host dynamics of disease. Here we demonstrate using a simple example (Zika virus dynamics of macaques) how this can be done mechanistically.
 
 Zika virus infection can have severe outcomes. To understand the rates of processes which generate the observed viral load trajectory within a host, we can fit mathematical models using `odin` and `monty`. This can be extended to groups of individuals, where everyone is different but nonetheless have some similarity.
 
-A frequent way to fit models of viral dynamics is to use non-linear mixed-effects software such as Monolix, but the Bayesian inference approach in `odin`/ `monty` allows us to quantify the uncertainty in our fitted parameters more rigorously, without relying on approximate techniques such as linearisation. Additionally, there may be cases where we have a strong prior belief about the rates of particular processes, which can be incorporated into inference as an informative prior. Below, we demonstrate a typical workflow which can be used with `odin` and `monty` to perform within-host inference on cohort data (multiple individuals).
+A common way to fit models of viral dynamics is to use non-linear mixed-effects software such as Monolix, but the Bayesian inference approach in `odin`/ `monty` allows us to quantify the uncertainty in our fitted parameters more rigorously, without relying on approximate techniques such as linearisation. Additionally, there may be cases where we have a strong prior belief about the rates of particular biological processes, which can be incorporated into inference as an informative prior. Below, we demonstrate a workflow which can be used with `odin` and `monty` to perform within-host inference on cohort data (multiple individuals).
 
-```{r, echo=FALSE}
+```{r, echo = FALSE, warning = FALSE} 
 suppressPackageStartupMessages(library(odin2))
 suppressPackageStartupMessages(library(dust2))
 suppressPackageStartupMessages(library(monty))
@@ -21,17 +17,34 @@ suppressPackageStartupMessages(library(MetBrewer))
 suppressPackageStartupMessages(library(bayesplot))
 ```
 
+## Prerequisites
+
+In this chapter we make use of `ggplot2` for plotting 
+
+
+```{r}
+library(ggplot2)
+library(patchwork)
+
+```
+
+To provision the other packages required for this chapter 
+```{r}
+
+# remotes::install_github("mrc-ide/tidyodin")
+library(tidyodin)
+
+```
+
 ```{r}
 #| include: false
 #| cache: false
 set.seed(1)
 source("common.R")
-par(las=1)
-options(monty.progress = FALSE)
-
+options(monty.progress = FALSE, warn=-1)
 ```
 
-```{r, echo=FALSE}
+```{r, echo = FALSE}
 
 plot_zikv <- function(viral_df) { #util function
   p <- ggplot(viral_df, aes(x=day,y=value)) + geom_point(size= 0.5) +
@@ -53,17 +66,18 @@ We also show how the `tidyodin` package can be easily used to examine the sensit
 
 Before starting this chapter, we recommend you are familiar with the material in Chapter 14 [Samplers and inference](samplers.qmd) which introduces Hamiltonian Monte Carlo (HMC) sampling.
 
-### Data
+## Viral load data
 
-First we read in the data (available from [@Best2017] Supplementary Information)
+First we read in the viral load data (available from [@Best2017] Supplementary Information) from an experimental cohort of animals infected with Zika virus (ZIKV). It is good practice to first eyeball the data and see if there are important features, which will inform the modelling approach.
 
 ```{r, echo=TRUE}
-llod <- 2.301 #for plotting
+llod <- 2.301 #known lower limit of detection (LLOD) for annotation
 zikv_data <- t(read.csv("data/within-host.csv", sep = " "))
 ## Add vector of time (days) at which viral load measured
 zikv_data  <- cbind(zikv_data, t(data.frame("1", "2", "3", "4", 
                                             "5", "7" ,"10" ,"14",
                                             "21" ,"28")))
+
 ids <- paste("ID_", seq(10), sep = "")
 colnames(zikv_data) <- c(ids, 'day')
 zikv_data <- as.data.frame(zikv_data)
@@ -78,33 +92,35 @@ zikv_long <- zikv_data |>
   dplyr::arrange(ID, day) |>
   dplyr::filter(ID != "ID_10") # not enough data for this individual
 
-single_traj <- zikv_long |> 
-  dplyr::filter(ID == "ID_1")
-
 plot_zikv(zikv_long)
 ```
 
 It is worth noting several features of this data:
 
-- Inter-individual variability.
+- Inter-individual variability. Some individuals have a higher peak viral load than others, and the trajectories differ between individual.
 
-- Censoring below a certain value.
+- Censoring below a certain value. When the viral load goes below a certain value (the lower limit of quantification (LLOD)), we only know that it is below that value, but not the precise value (or even whether it is zero).
 
-- Sparse information. There are not many data points (measurements) per individual. This means that
+- Sparse information. There are not many data points (measurements) per individual. This means that sharing some information between individuals will likely help us in reaching a well-fitting model and not overfitting to any single individual.
 
 ## Kinetics of an individual's infection
 
-First, let's take a look at the data, which are viral load measurements from macaques following Zika virus challenge [@Best2017]. For a single macaque:
+It is simpler to model a single individual's data rather than multiple individuals, so we begin with the simpler case of fitting to individual 1 (`ID_1`)'s infection. 
 
-```{r, echo=FALSE}
+Visualising this particular viral load trajectory:
+```{r, echo = TRUE}
+
+single_traj <- zikv_long |> 
+  dplyr::filter(ID == "ID_1")
+
 plot_zikv(single_traj)
 ```
 
-The censoring of the data below a lower limit of detection (LLOD) is frequent in viral measurements within the host. To address this properly, we must account for this in the likelihood function. Additionally, we have the measurement error to account for. We assume that the measured viral load is normally distributed about the mean true viral load
+The censoring of the data below a lower limit of detection (LLOD) is frequent in viral measurements within the host. To address this properly, we must account for this in the likelihood function. Additionally, we have the measurement error to account for. We assume that the measured viral load is normally distributed about the mean 'true' viral load
 
 $$y_i \sim N\left(\log_{10} V(t_i),\ \sigma^2\right)$$
 
-where $y_i$ is the measured log10 viral load at time $t_i$. When a measurement falls below the LLOD we do not observe $y_i$ itself, only that $y_i < \text{LLOD}$, which has probability
+where $y_i$ is the measured $log_{10}$ viral load at time $t_i$. When a measurement falls below the LLOD we do not observe $y_i$ itself, only that $y_i < \text{LLOD}$, which has probability
 
 $$P(y_i < \text{LLOD}) = \Phi\left(\frac{\text{LLOD} - \log_{10} V(t_i)}{\sigma}\right)$$
 
@@ -116,7 +132,7 @@ $$\ell(\theta, \sigma) =
 \sum_{i \in \mathcal{Q}} \left[ -\log \sigma - \tfrac{1}{2}\log(2\pi) - \frac{\left(y_i - m_i(\theta)\right)^2}{2\sigma^2} \right]
 + \sum_{i \in \mathcal{C}} \log \Phi\left(\frac{\text{LLOD} - m_i(\theta)}{\sigma}\right).$$
 
-In odin, the first sum is `copy_data ~ Normal(log_V, sigma)`. The second is written as a Bernoulli trial: `copy_lod ~ Binomial(1, p_neg)`, with `p_neg` $= \Phi\left((\text{LLOD} - m_i)/\sigma\right)$ and `copy_lod = 1` for every censored result. Its log-density is $\log$ `p_neg`.
+In `odin`, the first sum is `copy_data ~ Normal(log_V, sigma)`. The second is written as a Bernoulli trial: `copy_lod ~ Binomial(1, p_neg)`, with `p_neg` $= \Phi\left((\text{LLOD} - m_i)/\sigma\right)$ and `copy_lod = 1` for every censored result. Its log-density is $\log$ `p_neg`.
 
 We will use a simple model of viral dynamics as presented in [@Best2017]. Specifically, we have compartments $T$ (target cells), $E$ (eclipse-phase cells), $I$ (productively infected cells) and $V$ (viral particles). Somewhat unusually, we will explicitly represent dead infected cells as $D$.
 
@@ -128,27 +144,26 @@ $$\begin{aligned}
      \frac{dV}{dt} &= p I - c V
 \end{aligned}$$
 
-We can visualise the model to aid our thinking using the [`flodia`](https://github.com/mrc-ide/flodia/) package ::: {.callout-note collapse="true"}
+We can visualise the model to aid our thinking using the [`flodia`](https://github.com/mrc-ide/flodia/) package 
+
+::: {.callout-note collapse="true"}
+
+## Writing a model flow diagram in the `flodia` package
 
 ```{r}
-library(flodia)
+suppressPackageStartupMessages(library(flodia))
 
-teirvd <- function() {
-  
+teivd <- function() {
   # define the radius of the nodes
   r <- 0.1
   xgap <- 0.3
   ygap <- 0.3
   
-    colpal <- list(T = light_palette("gnbu"),
+  colpal <- list(T = light_palette("gnbu"),
               E = light_palette("rdor"),
               I = light_palette("ylgn"),
-              R = light_palette("gn"),
               D = light_palette("gy"),
-              V = light_palette("rd"),
-              Fnode = light_palette("bupu"))
-  
-  
+              V = light_palette("rd"))
   offset_spec <- 0.3
   # draw the first node at (1, 1)
   Tnode <- node(x = 1, y = 1, r = r, label = "T", node_col = colpal$T)
@@ -162,48 +177,35 @@ teirvd <- function() {
   D <- node(x = I$x1 + xgap, y = Tnode$y, r=r, label = "D",
             node_col = colpal$D)
   # draw the third node xgap units to the right of the second
-  R <- node(x = Tnode$x , y = Tnode$y0 - ygap, r = r, label = "R",
-            node_col = colpal$R)
-  
+
   V <- node(x = E$x1 + xgap, y = Tnode$y1 + ygap, r=r, label = "V",
             node_col = colpal$V)
-  
-  Fnode <- node(x = E$x1 + xgap, y = Tnode$y0 - ygap, r= r, label = "F",
-            node_col = colpal$Fnode)
   
   # connect the nodes together with flows
   flow(from = Tnode, to = E, label = expression(beta*T*V), 
                             label_y = (Tnode$y0))
-  flow(from = E, to = I, label = expression(k*E))
+  
+  flow(from = E, to = I, label = expression(k))
 
-  flow(from = I, to = D, label = expression(delta*I))
+  flow(from = I, to = D, label = expression(delta))
   
-  flowy(from = Tnode, to = R, 
-        pos = offset_spec, label = expression(phi*F*T), label_gap = -0.05)
-  flowy(from = R, to = Tnode,  
-        pos = 1 - offset_spec, label = expression(rho*R))
-  
-  
-  flowy(from = I, to = V, label = "pI")
-  flowy(from = I, to = Fnode, label = "qI")
+  flowy(from = I, to = V, label = "p")
   
   bendx(from = V, to = Tnode )
   
   # return a list of the left, right, bottom and top co-ordinates
-  list(x0 = Tnode$x0, x1 = D$x1, y0 =Fnode$y0, y1 = V$y1)
+  list(x0 = Tnode$x0, x1 = D$x1, y0 =Tnode$y0, y1 = V$y1)
 }
 
-
-p <- flodia::flodia(teirvd)
-flodia::flodia_png(f = teirvd,filepath= "images/zikv_flodia.png")
+flodia::flodia_png(teivd, filepath= "images/zikv_flodia.png")
 
 ```
+
 :::
 
+![Model flow diagram for the target-cell limited model.T=target cell, E=Eclipse-phase infected cell, I=Productively infected cell, V=Viral particle, D=Dead cell. ](images/zikv_flodia.png){#fig-example width=80% fig-alt="Flow diagram representation of the Zika virus model."}
 
-
-
-It is worthwhile calculating the $R_0$ from this model. If a cell is infected, it will produce viral particles at rate $p$ per unit time until cell death on average $\frac{1}{\delta}$ time later. Each viral particle will have exponentially distributed survival time, with expected value $\frac{1}{c}$, since $c$ is the virus' constant hazard of clearance. Each viral particle infects target cells at rate $\beta T$.
+It is worthwhile calculating the $R_0$ from our model. If a cell is infected, it will produce viral particles at rate $p$ per unit time until cell death on average $\frac{1}{\delta}$ time later. Each viral particle will have exponentially distributed survival time, with expected value $\frac{1}{c}$, since $c$ is the virus' constant hazard of clearance. Each viral particle infects target cells at rate $\beta T$.
 
 So, $$R_0 = \frac{\beta\ p\ T_0}{c\ \delta}$$
 
@@ -241,12 +243,20 @@ tcl <- odin2::odin({
 
   log_V <- log10(V + 1)
   output(logVl) <- log_V #outputs the log VL
+  
+  output(derivVl) <- p * I - c * V
+  
   output(R0) <- beta * p * T0 / (c * delta) #outputing R0
   output(Rt) <- beta * p * T / (c * delta) #R0 adjusted for 'susceptible' depletion
-
+  
+  output(logR0) <- log10((beta * p * T0 / (c * delta)) + 1) #log10(R0 + 1)
+  output(logRt) <- log10((beta * p * T / (c * delta)) + 1) #log10(Rt + 1)
+  
+  output(logI) <- log10(I + 1)
+                         
   ## Observation model (J. Jonnerby): one measurement SD for both data types
   sigma <- parameter(0.5)
-  limit_of_detection <- parameter(2.301)
+  limit_of_detection <- parameter(2.301) 
 
   ## Quantified viral loads
   copy_data <- data()
@@ -260,10 +270,10 @@ tcl <- odin2::odin({
 })
 ```
 
-Now we simulate this system.
+Now we simulate this system using `dust`
 
 ```{r}
-sim_times <- seq(20)
+sim_times <- seq(20) # 20 days is a reasonable upper limit on acute infection duration
 tcl_sys <-  dust2::dust_system_create(tcl)
 dust2::dust_system_set_state_initial(sys = tcl_sys)
 sim <- dust2::dust_system_simulate(tcl_sys, times = sim_times)
@@ -273,7 +283,7 @@ plot(sim_times, sim_unpack$logVl, type = "l")
 
 ## Sensitivity analysis using `tidyodin`
 
-We can also use the [`tidyodin`](https://mrc-ide.github.io/tidyodin) [@tidyodin2026] package to help us understand how the parameters impact the dynamics. Beginning with the viral clearance rate $c$ and infectivity $\beta$
+We can also use the [`tidyodin`](https://mrc-ide.github.io/tidyodin) [@tidyodin2026] package to help us understand how the parameters impact the dynamics. Beginning with the infectivity $\beta$
 
 ```{r}
 
@@ -282,9 +292,10 @@ res <- tidyodin::run_parameter_sets(tcl, pars, times = seq(0, 15, by = 0.1))
 
 beta_values <- dplyr::select(tidy_pars(res), sample, beta = value)
 
-traj <- dplyr::left_join(tidy_trajectories(res, vars = c("logVl", "R0", "Rt")),
+#
+
+traj <- dplyr::left_join(tidy_trajectories(res, vars = c("logVl", "derivVl","logI","logRt")),
                          beta_values, by = "sample")
-
 ```
 
 ```{r}
@@ -293,11 +304,45 @@ traj <- dplyr::left_join(tidy_trajectories(res, vars = c("logVl", "R0", "Rt")),
 ```
 
 ```{r}
+#| label: fig-trajectories
+#| fig-cap: "Trajectories across variables and beta values."
+#| fig-width: 7
+#| fig-height: 10
+#| out-width: "100%"
+
+annotations <- data.frame(
+  variable = "logRt",      
+  x        = 10,            # horizontal position for the text label
+  y        = log10(1+1),  
+  label    = "Rt = 1"
+)
+
 ggplot(traj, aes(time, value, colour = log10(beta), group = beta)) +
   geom_line() +
-  facet_wrap(vars(variable), scales = "free") + 
-  scale_colour_met_c("Hokusai1") + theme_bw(base_size=14) + theme(legend.position = "bottom")
+  geom_hline(
+    data = annotations,
+    aes(yintercept = y),
+    inherit.aes = FALSE,
+    linetype = "dashed",
+    colour = "grey30"
+  ) +
+  geom_text(
+    data = annotations,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    hjust = 0,
+    vjust = -0.5,
+    size = 3.8,
+    colour = "grey20"
+  ) +
+  facet_grid(rows = vars(variable), scales = "free") +
+  scale_colour_met_c("Hokusai1") +
+  theme_bw(base_size = 14) +
+  theme(legend.position = "bottom")
+
 ```
+
+The sensitivity analysis has given us a sense of the behaviour of our system of equations under different parameter sets. Specifically, we can see that the infectivity of the virus ($\beta$) strongly affect the timing of peak viral load, but that the magnitude of peak viral load is not as affected.  
 
 ## Fitting to a single individual
 
@@ -308,6 +353,7 @@ fit_data <- data.frame(
   time = single_traj$day,
   copy_data = ifelse(single_traj$value > llod, single_traj$value, NA),
   copy_lod = ifelse(single_traj$value > llod, NA, 1))
+
 fit_data
 ```
 
@@ -328,7 +374,7 @@ packer <- monty::monty_packer(
                              kappa = 10^x$log10_kappa))
 ```
 
-The model is deterministic, so we compute the likelihood with an "unfilter". Some parameter combinations make the equations very stiff (essentially meaning that the solver has to take many tiny steps). We therefore give the ODE solver more steps, and set `failure_is_impossible = TRUE` so that a solve that still fails counts as zero posterior density instead of stopping the sampler. Implicitly, we are assuming that stiff solutions
+The model is deterministic, so we compute the likelihood with an "unfilter" (`dust_unfilter_create`). Some parameter combinations make the equations very stiff (essentially meaning that the solver has to take many tiny steps). We therefore give the ODE solver more steps, and set `failure_is_impossible = TRUE` so that a solve that still fails counts as zero posterior density instead of stopping the sampler. Implicitly, we are assuming that stiff solutions are not biologically plausible. 
 
 ```{r}
 filter <- dust2::dust_unfilter_create(
@@ -369,18 +415,38 @@ simulate_logVl <- function(pars_matrix, times) {
 }
 
 #' Plot log10 viral load trajectories
-plot_logVl <- function(traj, times, obs) {
-  traj_summary <- data.frame(
-    time = times,
-    median = apply(traj, 1, median, na.rm = TRUE),
-    lower = apply(traj, 1, quantile, 0.025, na.rm = TRUE),
-    upper = apply(traj, 1, quantile, 0.975, na.rm = TRUE))
+#'
+#' @param traj matrix of log10 viral loads, one row per time and one column
+#'   per draw
+#' @param times times at which the trajectories were simulated
+#' @param obs data frame of observations (columns `day` and `value`)
+#' @param show_each_traj if `TRUE`, draw every draw as a pale line; otherwise
+#'   summarise them as a median and a 95% band
+plot_logVl <- function(traj, times, obs, show_each_traj = FALSE) {
   obs <- dplyr::filter(obs, day <= max(times))
-  ggplot() +
-    geom_ribbon(data = traj_summary, aes(time, ymin = lower, ymax = upper),
-                fill = "steelblue", alpha = 0.3) +
-    geom_line(data = traj_summary, aes(time, median),
-              colour = "steelblue4", linewidth = 0.8) +
+  p <- ggplot()
+  if (show_each_traj) {
+    traj_long <- data.frame(
+      time = rep(times, ncol(traj)),
+      draw = rep(seq_len(ncol(traj)), each = length(times)),
+      value = as.vector(traj))
+    p <- p +
+      geom_line(data = traj_long, aes(time, value, group = draw),
+                colour = "steelblue", alpha = 0.15, linewidth = 0.3,
+                na.rm = TRUE)
+  } else {
+    traj_summary <- data.frame(
+      time = times,
+      median = apply(traj, 1, median, na.rm = TRUE),
+      lower = apply(traj, 1, quantile, 0.025, na.rm = TRUE),
+      upper = apply(traj, 1, quantile, 0.975, na.rm = TRUE))
+    p <- p +
+      geom_ribbon(data = traj_summary, aes(time, ymin = lower, ymax = upper),
+                  fill = "steelblue", alpha = 0.3) +
+      geom_line(data = traj_summary, aes(time, median),
+                colour = "steelblue4", linewidth = 0.8)
+  }
+  p +
     geom_hline(yintercept = llod, linetype = "dotted", color = "turquoise4") +
     geom_point(data = obs, aes(day, value, shape = value > llod), size = 2.5) +
     scale_shape_manual(values = c(`TRUE` = 16, `FALSE` = 6),
@@ -402,10 +468,11 @@ As recommended in general, we first perform a prior predictive check to examine 
 rng <- monty::monty_rng_create(seed = 1)
 prior_draws <- replicate(200, monty::monty_model_direct_sample(zikv_prior, rng))
 prior_traj <- simulate_logVl(prior_draws, plot_times)
-plot_logVl(prior_traj, plot_times, single_traj)
+plot_logVl(prior_traj, plot_times, single_traj, show_each_traj = TRUE)
 ```
 
-The prior allows a wide range of trajectories, from infections that never take off to very high peaks, and that range includes the observed data. That is what we want from weakly informative priors.
+
+
 
 ### Sampling from the posterior
 
@@ -450,7 +517,6 @@ The same medians and intervals, plotted with `bayesplot::mcmc_intervals()` (thic
 
 ```{r}
 #| fig-height: 4
-bayesplot::color_scheme_set("teal")
 bayesplot::mcmc_intervals(draws, pars = packer$names())
 ```
 
@@ -461,7 +527,7 @@ pars_mat <- matrix(samples$pars, nrow = nrow(samples$pars),
                    dimnames = list(packer$names(), NULL))
 ```
 
-Comparing each marginal posterior with its prior shows how informative the data are for the posterior.
+Comparing each marginal posterior with its prior shows how informative the data are for the posterior. A sharply peaked posterior produced from a more diffuse prior implies that the data provide some information about the value of the parameter. 
 
 ```{r}
 #| fig-height: 5
@@ -481,7 +547,8 @@ plot_prior_posterior <- function(prior_draws, posterior_draws) {
     scale_fill_manual(values = c(prior = "grey60", posterior = "steelblue"),
                       name = NULL) +
     labs(x = NULL, y = "density") +
-    theme_bw(base_size = 14) + theme(legend.position = "bottom")
+    theme_bw(base_size = 14) +
+    theme(legend.position = "bottom")
 }
 ## Directly sample from the prior `zikv_prior`
 prior_samples <- replicate(4000, monty::monty_model_direct_sample(zikv_prior, rng))
@@ -489,16 +556,83 @@ rownames(prior_samples) <- zikv_prior$parameters
 plot_prior_posterior(prior_samples, pars_mat[rownames(prior_samples), ])
 ```
 
-The marginal posteriors of $\beta$ and $p$ are wide, but they are strongly negatively correlated: the data mainly constrain their product, and hence $R_0$. This tallies well with our intuition. The joint posterior shows this and the other correlations between parameters, with the marginal distributions on the diagonal:
+The marginal posteriors of $\beta$ and $p$ are wide, but they are strongly negatively correlated: the data mainly constrain their product, and hence $R_0$. This tallies well with our intuition.
+
+To look at the joint posterior we write a small pairs plot of our own. A scatter plot of several thousand draws is mostly overplotted ink, so the lower triangle shows two-dimensional density contours instead, and because a scatter plot and its mirror image carry the same information, the upper triangle is used for something the contours do not give directly: the posterior correlation as a number, sized by its magnitude and coloured by its sign. The marginal densities sit on the diagonal.
+
+```{r}
+#' Pairs plot: 2-d density contours below the diagonal, marginal densities on
+#' it, and posterior correlations above it
+#'
+#' @param draws a `posterior` draws object
+#' @param pars character vector of parameters to show
+plot_pairs_contour <- function(draws, pars) {
+  dm <- posterior::as_draws_matrix(posterior::subset_draws(draws, variable = pars))
+  m <- matrix(as.numeric(dm), nrow = nrow(dm),
+              dimnames = list(NULL, colnames(dm)))[, pars, drop = FALSE]
+  n <- length(pars)
+  bare <- theme(axis.title = element_blank(), axis.text = element_blank(),
+                axis.ticks = element_blank())
+  cells <- vector("list", n * n)
+  for (i in seq_len(n)) {
+    for (j in seq_len(n)) {
+      if (i == j) {                        # diagonal: marginal posterior
+        cell <- ggplot(data.frame(x = m[, pars[i]]), aes(x)) +
+          geom_density(fill = "steelblue", colour = NA, alpha = 0.6,
+                       adjust = 1.5) +
+          scale_y_continuous(expand = expansion(c(0, 0.05))) +
+          labs(title = pars[i]) +
+          theme_bw(base_size = 11) + bare +
+          theme(plot.title = element_text(size = 10, hjust = 0.5),
+                panel.grid = element_blank())
+      } else if (i > j) {                  # lower triangle: joint density
+        cell <- ggplot(data.frame(x = m[, pars[j]], y = m[, pars[i]]),
+                       aes(x, y)) +
+          geom_density_2d_filled(contour_var = "ndensity",
+                                 breaks = seq(0.05, 1.05, length.out = 7),
+                                 show.legend = FALSE) +
+          scale_fill_manual(values = colorRampPalette(
+            c("#F2F6FA", "#4682B4", "#16314A"))(6), drop = FALSE) +
+          theme_bw(base_size = 11) + bare +
+          theme(panel.grid = element_blank())
+      } else {                             # upper triangle: correlation
+        r <- stats::cor(m[, pars[j]], m[, pars[i]])
+        cell <- ggplot() +
+          annotate("text", x = 0, y = 0, label = sprintf("%.2f", r),
+                   size = 3 + 2.5 * abs(r),
+                   colour = if (r < 0) "#2166AC" else "#B2182B") +
+          theme_void()
+      }
+      ## axis numbers, ticks and names on the outer panels only: the bottom
+      ## row (x) and the left column (y). Panels in a column share their
+      ## x-range, and those in a row their y-range, so one set of numbers
+      ## serves them all.
+      if (i == n) {
+        cell <- cell + labs(x = pars[j]) + scale_x_continuous(n.breaks = 4) +
+          theme(axis.title.x = element_text(size = 9),
+                axis.text.x = element_text(size = 8),
+                axis.ticks.x = element_line())
+      }
+      if (j == 1 && i > 1) {
+        cell <- cell + labs(y = pars[i]) + scale_y_continuous(n.breaks = 4) +
+          theme(axis.title.y = element_text(size = 9),
+                axis.text.y = element_text(size = 8),
+                axis.ticks.y = element_line())
+      }
+      cells[[(i - 1) * n + j]] <- cell
+    }
+  }
+  patchwork::wrap_plots(cells, nrow = n)
+}
+```
 
 ```{r}
 #| fig-height: 8
 #| fig-width: 8
-bayesplot::mcmc_pairs(draws, pars = packer$names(),
-                      off_diag_args = list(size = 0.3, alpha = 0.2))
+plot_pairs_contour(draws, packer$names())
 ```
 
-Besides the $\beta$–$p$ ridge, $p$ and $\delta$ are positively correlated: a faster death rate of infected cells can be offset by each cell producing more virus. $\sigma$ is nearly uncorrelated with the rates.
+Besides the $\beta$–$p$ ridge, $p$ and $\delta$ are positively correlated: a faster death rate of infected cells can be offset by each cell producing more virus.
 
 ### Posterior trajectories
 
@@ -512,16 +646,13 @@ plot_logVl(post_traj, plot_times, single_traj)
 
 With $\kappa$ estimated, the fitted trajectory follows the rise to the peak on day 2 and the steep decline after it, and falls below the LLOD where the data are censored. The data favour an eclipse phase shorter than 6 hours (see `eclipse_hours` in the table above).
 
-### Modelling a cohort of individuals
+### Cohort data
 
 We first visualise the dataset
 
 ```{r}
 zikv_plot_cohort <- plot_zikv(zikv_long)
 plot(zikv_plot_cohort)
-zikv_plot_single <- plot_zikv(single_traj)
-plot(zikv_plot_single)
-
 ```
 
 We can see that the peak viral load (peak VL) is attained at variable times between individuals. We will need to account for this when fitting the model to the cohort.
@@ -545,7 +676,7 @@ Writing the model for automatic differentiation needs a few adjustments:
 - **Non-centred parameterisation.** If we sample each individual's $\log\theta_i$ directly, the posterior has a "funnel": when $s_\theta$ is small, the $\log\theta_i$ are squeezed together. Gradient-based samplers handle this badly, especially in hierarchical models (see [@Betancourt2013] for more details). Instead we sample a standard-normal deviation $z_{\theta,i} \sim N(0, 1)$ for each individual and compute $\log\theta_i = \mu_\theta + s_\theta z_{\theta,i}$ inside the model. The hyperparameters are therefore model parameters too, shared between all individuals.
 - **Inline transformations.** \`odin\` evaluates a variable that depends only on parameters once, as a constant, and does not differentiate through it. So we write `exp(log_beta0 + exp(log_beta_sd) * z_beta)` directly in the transition instead of defining `beta` as a separate variable.
 - **No missing data.** The likelihood skips `NA` data, but the gradient calculation does not, and an `NA` makes the gradient `NA`. Instead, each row carries 0/1 indicators `quantified` and `censored`, which switch the two likelihood terms on and off. For a censored row, the normal term becomes the density of 0 under $N(0, 1)$, a constant that does not affect the fit. For a quantified row, the binomial term becomes `Binomial(0, p)` evaluated at 0, which is exactly zero.
-- **No `erfc`.** The normal CDF for censored results uses a polynomial approximation with `odin2`-differentiable functions. The resulting probability is kept slightly away from exactly 0 and 1, so that its logarithm stays finite. In future, `odin2` will ideally support the complementary error function `erfc`, which would simplify the code.
+- **No `erfc`.** The normal CDF for censored results uses a polynomial approximation with `odin2`-differentiable functions. The resulting probability is kept slightly away from exactly 0 and 1, so that its logarithm stays finite. (In future, `odin2` will ideally support automatic differentation of the complementary error function `erfc`, which would simplify the code.)
 
 ```{r}
 tcl_hier <- odin2::odin({
@@ -608,28 +739,6 @@ tcl_hier <- odin2::odin({
                1 - 1e-12)
   censored ~ Binomial(censored, p_neg)
 })
-```
-
-We use `dt = 0.01` days. Discrete-time is not the same model as the ODE: with the same parameters, its viral load runs about 0.2 log10 higher during the infection. That difference is absorbed by the parameter estimates. A smaller `dt` brings the two closer, at a proportional cost in run time.
-
-```{r}
-check_pars <- list(log_beta0 = log(1e-7), log_p0 = log(1e3), log_delta0 = log(4),
-                   log_kappa0 = log(10), log_beta_sd = 0, log_p_sd = 0,
-                   log_delta_sd = 0, log_kappa_sd = 0, log_sigma = 0,
-                   z_beta = 0, z_p = 0, z_delta = 0, z_kappa = 0)
-sys_discrete <- dust2::dust_system_create(tcl_hier, check_pars, dt = 0.01,
-                                          deterministic = TRUE)
-dust2::dust_system_set_state_initial(sys_discrete)
-sys_ode <- dust2::dust_system_create(tcl, list(beta = 1e-7, p = 1e3, delta = 4,
-                                               kappa = 10, tbegin = 0))
-dust2::dust_system_set_state_initial(sys_ode)
-data.frame(
-  day = 0:7,
-  ode = dust2::dust_unpack_state(sys_ode, 
-        dust2::dust_system_simulate(sys_ode, 0:7))$logVl,
-  discrete = log10(dust2::dust_unpack_state(
-    sys_discrete, dust2::dust_system_simulate(sys_discrete, 0:7))$V + 1)) |>
-  round(2)
 ```
 
 ## Dynamics across a cohort of individuals
@@ -713,7 +822,7 @@ likelihood_cohort <- cohort_likelihood(filter_cohort, packer_grouped,
                                        c(shared_pars, local_pars))
 ```
 
-The prior has two parts. A global regularisation density sets the hyperpriors. The prior on the population eclipse rate is tighter than the others. The data rule out long eclipse phases but say little about how short the phase can be, so a wider prior leaves a long, flat upper tail that the sampler explores very slowly. A normal prior on the population mean of $\log\kappa$ with mean 1.8 and SD 0.5 keeps the mean eclipse phase between about 1.5 and 10.5 hours (95% prior interval). This is a modelling assumption, and it should be revisited if better information on the eclipse phase is available.
+The prior has two parts. A global regularisation density sets the hyperpriors. The prior on the population eclipse rate is tighter than the others. The data rule out long eclipse phases but say little about how short the phase can be, so a wider prior leaves a long, flat upper tail that the sampler explores very slowly. A normal prior on the population mean of $\log\kappa$ with mean 1.8 and SD 0.5 keeps the mean eclipse phase between about 1.5 and 10.5 hours (95% prior interval). 
 
 ```{r}
 global_reg <- monty::monty_dsl({
@@ -848,9 +957,7 @@ The joint posterior of the population means and the measurement error shows how 
 ```{r}
 #| fig-height: 8
 #| fig-width: 8
-bayesplot::mcmc_pairs(draws_cohort,
-                      pars = c(paste0(rate_pars, "0"), "log_sigma"),
-                      off_diag_args = list(size = 0.3, alpha = 0.2))
+plot_pairs_contour(draws_cohort, c(paste0(rate_pars, "0"), "log_sigma"))
 ```
 
 As in the single-animal fit, the population means of $\beta$ and $p$ are strongly negatively correlated. The other population means and the measurement error are only weakly correlated.
@@ -868,7 +975,7 @@ Pooling nine animals makes the population means and the measurement error much b
 
 #### Individual and population estimates
 
-Each individual's rates are reconstructed from the hyperparameters and that individual's deviations. The dashed line shows the population median, $\exp(\mu_\theta)$:
+Each individual's rates are reconstructed from the hyperparameters (population parameters) and that individual's deviations. The dashed line shows the population median, $\exp(\mu_\theta)$:
 
 ```{r}
 #| fig-height: 7
@@ -876,12 +983,14 @@ Each individual's rates are reconstructed from the hyperparameters and that indi
 rate_labels <- c(log_beta = "beta (infectivity)", log_p = "p (virus production)",
                  log_delta = "delta (infected cell death)",
                  log_kappa = "kappa (eclipse rate)")
+
 individual_rates <- function(x) {
   vapply(group_names, function(g) {
     exp(x[paste0(rate_pars, "0")] +
           exp(x[paste0(rate_pars, "_sd")]) * x[paste0(local_pars, "<", g, ">")])
   }, numeric(length(rate_pars)))
 }
+
 rates <- vapply(seq_len(ncol(x_draws)), function(j) individual_rates(x_draws[, j]),
                 matrix(0, length(rate_pars), length(group_names)))
 dimnames(rates) <- list(rate_pars, group_names, NULL)
@@ -889,9 +998,6 @@ dimnames(rates) <- list(rate_pars, group_names, NULL)
 population <- data.frame(parameter = rate_pars,
                          median = exp(apply(x_draws[paste0(rate_pars, "0"), ], 1, median)))
 
-## one bayesplot::mcmc_intervals() panel per rate, individuals on the
-## y-axis, population median (exp(mu_theta)) as a dashed vertical line
-bayesplot::color_scheme_set("teal")
 panels <- lapply(rate_pars, function(rp) {
   m <- t(rates[rp, , ])
   colnames(m) <- group_names
@@ -913,14 +1019,17 @@ Finally, we simulate all nine individuals together for 200 posterior draws. Pass
 ```{r}
 #| fig-height: 7
 traj_times <- seq(0, 15, by = 0.1)
+
+# Simulate the cohort (helper function)
 simulate_cohort <- function(x) {
   sys <- dust2::dust_system_create(tcl_hier, packer_grouped$unpack(x),
                                    n_groups = length(group_names), dt = 0.01,
                                    deterministic = TRUE)
   dust2::dust_system_set_state_initial(sys)
   v <- dust2::dust_unpack_state(sys, dust2::dust_system_simulate(sys, traj_times))$V
-  log10(v + 1) # [individual, time]
+  log10(v + 1) # returns [individual, time]
 }
+
 idx <- sample(ncol(x_draws), 200)
 cohort_traj <- vapply(idx, function(j) simulate_cohort(x_draws[, j]),
                       matrix(0, length(group_names), length(traj_times)))
@@ -948,6 +1057,248 @@ ggplot() +
   theme_bw(base_size = 13) + theme(legend.position = "bottom")
 ```
 
-The fitted trajectories capture each animal's rise and clearance, including the slower decline in ID_6. Most of the between-individual variation is in $\delta$, the death rate of infected cells. Its between-individual SD is clearly away from zero, and ID_6 has the slowest death rate, which is why its viral load remains detectable until day 7. The SDs of $\log\beta$, $\log p$ and $\log\kappa$ are small, so these rates are strongly pooled, and each animal's estimate stays close to the population value. With three or four quantified measurements per animal, the data cannot resolve individual differences in these rates; it is pooling across the cohort that allows them to be estimated at all. As in the single-animal fit, the population eclipse rate corresponds to an eclipse phase shorter than the 6 hours often assumed.
+The fitted trajectories capture each animal's rise and clearance, including the slower decline in ID_6. Most of the between-individual variation is in $\delta$, the death rate of infected cells. Its between-individual SD is clearly away from zero, and ID_6 has the slowest death rate, which is why its viral load remains detectable until day 7. The SDs of $\log\beta$, $\log p$ and $\log\kappa$ are small, so these rates are strongly pooled, and each animal's estimate stays close to the population value. With three or four quantified measurements per animal, the data cannot resolve individual differences in these rates; it is pooling across the cohort that allows them to be estimated at all.
 
-ID_10, whose viral load is first detected on day 3, could be added by also estimating a delay before infection starts. In a differentiable model, the switch `td` would need to be smooth, for example a logistic function of `time - tbegin`, instead of the step function used in the ODE version.
+
+::: {.callout-note collapse="true"}
+## Counterfactuals: modelling the treatment of Zika virus
+
+We have a reasonable model for the rise and fall of Zika virus load in macaques, but we can also model interventions. Analogously to how we might model non-pharmaceutical interventions, vaccinations or other interventions in between-host epidemiology (see Chapter 16 [Projections and counterfactuals](counterfactuals.qmd)),  we can do the same within the host. This can play a crucial role in assessing potential therapeutic agents and their dosing strategies. 
+
+Using `odin` and `monty`, we could assess when the time of administration of an antiviral drug becomes ineffective following infection. This was done for SARS-CoV-2 [@Goncalves2020]. 
+
+
+With the fitted posterior distribution of parameters, we are able to carry forward all of the uncertainty in the modelling results into our simulations. 
+
+Let us now consider a hypothetical therapeutic which hampers viral replication. For simplicity, we assume that the agent, once dosed, blocks a fraction $0 \le \epsilon \le 1$ of virion production, so that $\epsilon = 0$ is an inert compound and $\epsilon = 1$ a perfect one (the same convention as [@Goncalves2020]).
+
+The equations of the system are now 
+
+$$\begin{aligned}
+    \frac{dT}{dt} &= -\beta T V \\
+    \frac{dE}{dt} &= \beta TV  - k E \\
+    \frac{dI}{dt} &= k E - \delta I  \\ 
+    \frac{dD}{dt} &= \delta I \\
+     \frac{dV}{dt} &= \left(1 - \epsilon(t)\right) p I - c V \\
+\epsilon(t) &= \begin{cases}
+  \epsilon & \text{if } t \ge t_{init} \\
+  0 & \text{if } t < t_{init}
+\end{cases}
+\end{aligned}
+$$
+
+where we have denoted the time of treatment initiation as $t_{init}$. Note then that $R_0$ is unchanged if treatment is started sufficiently late, but $R_t$ may drop sharply later on when treatment is initiated. 
+
+$$
+R_t = \frac{\left(1 - \epsilon(t)\right) \beta p T(t)}{c \delta}
+$$
+
+This gives us a threshold to keep in mind when we interpret the results below. Treatment started before the virus has taken off can only hold the infection down if it pushes $R_t$ under one, that is if
+
+$$\epsilon > \epsilon^{*} = 1 - \frac{1}{R_0}.$$
+
+We can rewrite the earlier model to include $\epsilon(t)$. 
+
+```{r}
+
+tcl_hier_trt <- odin2::odin({ # tcl model with treatment 
+  update(T) <- T - n_TE 
+  update(E) <- E + n_TE - n_EI
+  update(I) <- I + n_EI - n_ID
+  update(D) <- D + n_ID 
+  update(V) <- V + n_V_prod - n_V_clear
+
+  initial(T) <- T0
+  initial(E) <- E0
+  initial(I) <- 0
+  initial(D) <- 0
+  initial(V) <- 0
+
+  ## individual log rate = population mean + between-individual SD * z
+  n_TE <- Binomial(T, 1 - exp(-exp(log_beta0 + exp(log_beta_sd) * z_beta) * V * dt))
+  n_EI <- Binomial(E, 1 - exp(-exp(log_kappa0 + exp(log_kappa_sd) * z_kappa) * dt))
+  n_ID <- Binomial(I, 1 - exp(-exp(log_delta0 + exp(log_delta_sd) * z_delta) * dt))
+  
+  n_V_prod <- Poisson(eps_t * exp(log_p0 + exp(log_p_sd) * z_p) * I * dt)
+  n_V_clear <- Binomial(V, 1 - exp(-c * dt))
+
+  ## from t_init onwards, a fraction epsilon of virion production is blocked
+  eps_t <- if (time >= t_init) 1 - epsilon else 1
+
+  ## shared between individuals: population means, log between-individual
+  ## SDs, and the measurement error
+  log_beta0 <- parameter(differentiate = TRUE)
+  log_p0 <- parameter(differentiate = TRUE)
+  log_delta0 <- parameter(differentiate = TRUE)
+  log_kappa0 <- parameter(differentiate = TRUE)
+  log_beta_sd <- parameter(differentiate = TRUE)
+  log_p_sd <- parameter(differentiate = TRUE)
+  log_delta_sd <- parameter(differentiate = TRUE)
+  log_kappa_sd <- parameter(differentiate = TRUE)
+  log_sigma <- parameter(differentiate = TRUE)
+  ## individual-level standard-normal deviations
+  z_beta <- parameter(differentiate = TRUE)
+  z_p <- parameter(differentiate = TRUE)
+  z_delta <- parameter(differentiate = TRUE)
+  z_kappa <- parameter(differentiate = TRUE)
+  
+  epsilon <- parameter(0) # fraction of virion production blocked (0 = no drug)
+  t_init <- parameter(0)  # day on which treatment starts
+
+  T0 <- parameter(1e7)
+  E0 <- parameter(1)
+  c <- parameter(20)
+  limit_of_detection <- parameter(2.301)
+
+  log_V <- log10(V + 1)
+
+  ## quantified measurements (switched off where the result was censored)
+  copy_data <- data()
+  quantified <- data()
+  copy_data ~ Normal(log_V * quantified, exp(log_sigma * quantified))
+
+  ## censored measurements: P(measurement < LLOD)
+  censored <- data()
+  z <- (limit_of_detection - log_V) / exp(log_sigma)
+  t_as <- 1 / (1 + 0.2316419 * abs(z))
+  upper_tail <- exp(-z * z / 2) / sqrt(2 * 3.141592653589793) * #gnarly stuff!
+    t_as * (0.319381530 + t_as * (-0.356563782 + t_as * (1.781477937 +
+    t_as * (-1.821255978 + t_as * 1.330274429))))
+  p_neg <- min(max(if (z >= 0) 1 - upper_tail else upper_tail, 1e-300),
+               1 - 1e-12)
+  censored ~ Binomial(censored, p_neg)
+})
+
+```
+
+We can characterise a treatment strategy by two numbers: how potent the drug is ($\epsilon$) and how soon it is given ($t_{init}$). To compare strategies we need to collapse each simulated trajectory to a single summary. Three are commonly used:
+
+- the **peak viral load**, $\max_t \log_{10}(V(t) + 1)$;
+
+- the **area under the viral load curve** (AUC VL), a measure of total viral exposure. Because viral load spans many orders of magnitude it is conventional to integrate it on the log scale, and we evaluate the integral by the trapezoidal rule on our simulation grid $t_0 < t_1 < \dots < t_n$:
+
+$$
+AUC\ VL = \int_{0}^{T} \log_{10}\left(V(t) + 1\right) dt
+\approx \sum_{i=1}^{n} \frac{t_i - t_{i-1}}{2}
+  \left[\log_{10}\left(V(t_{i-1}) + 1\right) + \log_{10}\left(V(t_i) + 1\right)\right];
+$$
+
+- the **time to undetectable**, the first time after the peak at which the viral load falls below the LLOD.
+
+We simulate the treated system on a grid of $(t_{init}, \epsilon)$ values, and we repeat the whole sweep for many posterior draws so that the uncertainty in the fitted parameters carries through to the conclusions. For each draw we take the population means and between-individual SDs, and we draw the deviations $z \sim N(0, 1)$ for a new animal from the population (setting $z = 0$ instead would describe the typical animal only). Passing one parameter set per grid point with `n_groups` runs the whole grid for one draw in a single system, taking about a quarter of a second, so 200 draws takes around a minute.
+
+For each draw we also record the critical efficacy $\epsilon^{*}_k = 1 - 1/R_{0,k}$ implied by that animal's own rates.
+
+```{r}
+#| cache: true
+#| cache.extra: !expr list(round(x_draws[, 1:20], 6))
+set.seed(10)
+n_draws <- 200
+draw_idx <- sample(ncol(x_draws), n_draws)
+
+trt_grid <- expand.grid(t_init = seq(0, 6, by = 0.5),
+                        epsilon = seq(0, 1, by = 0.05))
+trt_times <- seq(0, 30, by = 0.1)
+n_grid <- nrow(trt_grid)
+
+## the three summaries of one set of trajectories (one row per grid point)
+summarise_trajectories <- function(logV) {
+  list(
+    peak = apply(logV, 1, max),
+    auc = apply(logV, 1, function(v)
+      sum(diff(trt_times) * (head(v, -1) + tail(v, -1)) / 2)),
+    ttu = apply(logV, 1, function(v) {
+      below <- which(v < llod & trt_times > trt_times[which.max(v)])
+      if (length(below) == 0) Inf else trt_times[below[1]]  # never undetectable
+    }))
+}
+
+peak <- auc <- ttu <- matrix(NA_real_, n_grid, n_draws)
+eps_crit <- numeric(n_draws)
+
+for (k in seq_len(n_draws)) {
+  x <- x_draws[, draw_idx[k]]
+  pars <- as.list(x[shared_pars])
+  z <- setNames(rnorm(length(local_pars)), local_pars) # a new animal
+  pars[local_pars] <- as.list(z)
+
+  ## this animal's rates, and the critical efficacy 1 - 1 / R0
+  rate <- function(r)
+    exp(x[[paste0(r, "0")]] + exp(x[[paste0(r, "_sd")]]) *
+          z[[paste0("z_", sub("log_", "", r))]])
+  eps_crit[k] <- 1 - 1 / (rate("log_beta") * rate("log_p") * 1e7 /
+                            (20 * rate("log_delta")))
+
+  sys_trt <- dust2::dust_system_create(
+    tcl_hier_trt,
+    lapply(seq_len(n_grid), function(i)
+      c(pars, list(epsilon = trt_grid$epsilon[i], t_init = trt_grid$t_init[i]))),
+    n_groups = n_grid, dt = 0.01, deterministic = TRUE)
+  dust2::dust_system_set_state_initial(sys_trt)
+  logV <- log10(dust2::dust_unpack_state(
+    sys_trt, dust2::dust_system_simulate(sys_trt, trt_times))$V + 1)
+
+  res <- summarise_trajectories(logV)
+  peak[, k] <- res$peak
+  auc[, k] <- res$auc
+  ttu[, k] <- res$ttu
+}
+```
+
+We summarise each grid point by its posterior median across draws. A draw for which the viral load never becomes undetectable within 30 days has an infinite time to undetectable, so the median is finite as long as more than half the draws clear the virus, and grid points where it is not are left grey.
+
+```{r}
+trt_grid$peak <- apply(peak, 1, median)
+trt_grid$auc <- apply(auc, 1, median)
+ttu_median <- apply(ttu, 1, median)
+trt_grid$ttu <- ifelse(is.finite(ttu_median), ttu_median, NA)
+
+eps_ci <- quantile(eps_crit, c(0.025, 0.5, 0.975))
+eps_ci
+```
+
+```{r}
+#| label: fig-treatment-grid
+#| fig-cap: "Effect of treatment potency and timing on three summaries of the viral load trajectory: the median over 200 posterior draws, each for a new animal from the fitted population. Lower is better in every panel. The dashed line is the median critical efficacy $\\epsilon^{*} = 1 - 1/R_0$ and the shaded band its 95% interval across draws; grey cells mark strategies for which the viral load is usually still detectable at day 30."
+#| fig-width: 10
+#| fig-height: 4.6
+#| out-width: "100%"
+
+trt_panel <- function(column, title, legend_title) {
+  ## clamp the most extreme 1% at each end, so that a few outlying cells do
+  ## not flatten the colour scale over the rest of the grid
+  lim <- quantile(trt_grid[[column]], c(0.01, 0.99), na.rm = TRUE)
+  d <- transform(trt_grid, val = pmin(pmax(trt_grid[[column]], lim[1]), lim[2]))
+  ggplot(d, aes(t_init, epsilon)) +
+    geom_raster(aes(fill = val)) +
+    geom_contour(aes(z = val), colour = "white", linewidth = 0.25,
+                 alpha = 0.5, bins = 8, na.rm = TRUE) +
+    annotate("rect", xmin = -Inf, xmax = Inf,
+             ymin = eps_ci[[1]], ymax = eps_ci[[3]],
+             fill = "white", alpha = 0.25) +
+    geom_hline(yintercept = eps_ci[[2]], linetype = "dashed",
+               colour = "grey95", linewidth = 0.4) +
+    scale_fill_viridis_c(name = legend_title, option = "mako", direction = -1,
+                         na.value = "grey80") +
+    scale_x_continuous(expand = c(0, 0)) +
+    scale_y_continuous(expand = c(0, 0)) +
+    labs(title = title,
+         x = expression("treatment start " * t[init] * " (days p.i.)"),
+         y = expression("efficacy," * epsilon)) +
+    theme_bw(base_size = 14) +
+    theme(legend.position = "bottom"  , legend.key.height = unit(0.25, "cm"),
+          legend.key.width = unit(0.9, "cm"))
+}
+
+patchwork::wrap_plots(
+  trt_panel("peak", "Peak viral load", expression(log[10] * " copies/mL")),
+  trt_panel("auc", "AUC viral load",
+            expression(log[10] * " copies/mL " %*% " day")),
+  trt_panel("ttu", "Time to undetectable", "days"),
+  nrow = 1) 
+```
+
+
+
+
+:::
